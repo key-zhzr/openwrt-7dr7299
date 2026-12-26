@@ -79,7 +79,11 @@ jobs:
                 openssl pkey -in private-key.pem -pubout -out /artifacts/verified/keys/bandix-7299.pem
               fi
               grep -q "BEGIN PUBLIC KEY" /artifacts/verified/keys/bandix-7299.pem
-              find /artifacts/bin -type f -name "*bandix*.apk" -exec cp {} /artifacts/verified/ \;
+              # Some LuCI feeds build every language. Ship and verify the requested three only.
+              find /artifacts/bin -type f \( -name "bandix-plus-0.1.7-r2*.apk" \
+                -o -name "luci-app-bandix-plus-0.1.5-r1*.apk" \
+                -o -name "luci-i18n-bandix-plus-zh-cn-*.apk" \) -exec cp {} /artifacts/verified/ \;
+              test "$(find /artifacts/verified -name "*.apk" | wc -l)" -eq 3
               apk="$PWD/staging_dir/host/bin/apk"
               [ -x "$apk" ] || apk="$PWD/staging_dir/host/bin/apk.static"
               "$apk" --no-network --keys-dir /artifacts/verified/keys verify /artifacts/verified/*.apk \
