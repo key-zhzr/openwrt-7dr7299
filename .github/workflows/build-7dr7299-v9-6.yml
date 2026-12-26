@@ -1,27 +1,21 @@
-name: Build TP-Link 7DR7299 6.12 (V9.6 = kernel 6.12.118 + 4ee9f964 HNAT hook RCU + 983e81b9 PSE link v2)
+name: TL-7DR7299 V1 Four WAN (MTWIFI, DSA, APK, 6.12.118)
 
 on:
+  push:
+    branches: ['codex/7299-fourwan']
+    paths:
+      - '.github/workflows/build-7dr7299-v9-6.yml'
+      - 'configs/7dr7299-fourwan.config'
   workflow_dispatch:
     inputs:
       lan_ip:
-        description: '默认后台管理 IP'
+        description: '默认 LAN 管理 IP'
         required: false
         default: '192.168.6.1'
-      release_tag:
-        description: 'Release 标签（仅在 publish_release 为 true 时使用）'
-        required: false
-        default: 'v9.6-19216861'
-      publish_release:
-        description: '是否同时发布公开 Release'
-        required: false
-        type: boolean
-        default: false
 
 permissions:
-  contents: write
+  contents: read
 
-# Never run two builds at once: on a private repo that would double the
-# minutes burned for a single result.  A queued run waits for the previous one.
 concurrency:
   group: 7dr7299-build
   cancel-in-progress: false
@@ -30,6 +24,7 @@ env:
   BASE_REPO: https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git
   BASE_REV: dca94685cd73309b9902b1976aab4b2deccf86eb
   TZ: Asia/Shanghai
+  LAN_IP: ${{ inputs.lan_ip || '192.168.6.1' }}
 
 jobs:
   build:
@@ -41,6 +36,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: firmware-7dr7299
+          persist-credentials: false
 
       - name: Free up runner disk space
         run: |
@@ -73,11 +69,11 @@ jobs:
       - name: Apply recipes (feeds, board port, packages, default IP)
         working-directory: openwrt-6.12
         env:
-          LAN_IP: ${{ inputs.lan_ip || '192.168.6.1' }}
           GIT_TERMINAL_PROMPT: '0'
           CONFIG_OVERLAY: configs/7dr7299-v9.2.config
           CFG_UCODE_DAT_FALLBACK: '1'
         run: |
+          python3 -c 'import ipaddress,os; ipaddress.IPv4Address(os.environ["LAN_IP"])'
           echo "== stage 1/5: diy-part1 =="
           bash ../firmware-7dr7299/scripts/diy-part1.sh
           echo "== stage 2/5: feeds update =="
@@ -110,6 +106,11 @@ jobs:
             test -e "$p" || { echo "MISSING critical feed package: $p"; exit 1; }
           done
           echo "critical feed packages present"
+          # Merge the extra settings for this workflow only. prepare-6.12.sh keeps the last definition.
+          recipe=../firmware-7dr7299
+          combined=configs/7dr7299-v9.6-local.config
+          { cat "$recipe/$CONFIG_OVERLAY"; echo; cat "$recipe/configs/7dr7299-fourwan.config"; } > "$recipe/$combined"
+          export CONFIG_OVERLAY="$combined"
           echo "== stage 4/5: prepare-6.12.sh =="
           # bash -x: run 48916358857 died here silently in 0.7s; the trace will
           # name the exact failing command.
@@ -238,6 +239,13 @@ jobs:
           echo 'V9.5 patches in build tree: 999-ppe-46 + 015 + iwinfo-110 + iwinfo.uc + 059 + 060 + zram + HNAT(DSCP/TID,FT-roaming) + dropbear-CVE + V9.6(6.12.118,4ee9f964,983e81b9)'
           echo "== stage 5/5: make defconfig =="
           timeout 600 make defconfig
+          # Stop before the long compile when a feed or dependency is unavailable.
+          grep -Fxq 'CONFIG_USE_APK=y' .config || { echo 'APK disabled'; exit 1; }
+          while IFS= read -r selection; do
+            case "$selection" in
+              CONFIG_*=y) grep -Fxq "$selection" .config || { echo "Required setting dropped: $selection"; exit 1; } ;;
+            esac
+          done < ../firmware-7dr7299/configs/7dr7299-fourwan.config
           # Lesson: make defconfig silently drops some explicit =y selections.
           # Assert EVERY built-in kmod this variant relies on BEFORE the long
           # compile, so a dropped config fails in seconds instead of at install.
@@ -268,7 +276,7 @@ jobs:
           path: |
             openwrt-6.12/dl
             openwrt-6.12/ccache
-          key: 7dr7299-${{ runner.os }}-${{ hashFiles('firmware-7dr7299/scripts/prepare-6.12.sh', 'firmware-7dr7299/configs/7dr7299-6.12.config', 'firmware-7dr7299/configs/7dr7299-no-docker.config', 'firmware-7dr7299/configs/7dr7299-v9.2.config', 'firmware-7dr7299/configs/7dr7299-v8-lzma.config') }}
+          key: 7dr7299-${{ runner.os }}-${{ hashFiles('firmware-7dr7299/scripts/prepare-6.12.sh', 'firmware-7dr7299/configs/7dr7299-6.12.config', 'firmware-7dr7299/configs/7dr7299-no-docker.config', 'firmware-7dr7299/configs/7dr7299-v9.2.config', 'firmware-7dr7299/configs/7dr7299-fourwan.config', 'firmware-7dr7299/configs/7dr7299-v8-lzma.config') }}
           restore-keys: |
             7dr7299-${{ runner.os }}-
 
@@ -277,7 +285,7 @@ jobs:
         run: |
           make download -j8 || make download -j1
           find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+          # Keep even small downloads: their hashes were checked by the build system.
 
       - name: Compile firmware
         working-directory: openwrt-6.12
@@ -304,7 +312,7 @@ jobs:
           path: |
             openwrt-6.12/dl
             openwrt-6.12/ccache
-          key: 7dr7299-${{ runner.os }}-${{ hashFiles('firmware-7dr7299/scripts/prepare-6.12.sh', 'firmware-7dr7299/configs/7dr7299-6.12.config', 'firmware-7dr7299/configs/7dr7299-no-docker.config', 'firmware-7dr7299/configs/7dr7299-v9.2.config', 'firmware-7dr7299/configs/7dr7299-v8-lzma.config') }}
+          key: 7dr7299-${{ runner.os }}-${{ hashFiles('firmware-7dr7299/scripts/prepare-6.12.sh', 'firmware-7dr7299/configs/7dr7299-6.12.config', 'firmware-7dr7299/configs/7dr7299-no-docker.config', 'firmware-7dr7299/configs/7dr7299-v9.2.config', 'firmware-7dr7299/configs/7dr7299-fourwan.config', 'firmware-7dr7299/configs/7dr7299-v8-lzma.config') }}
 
       # Run before verification so a broken verifier can never cost us the
       # already-compiled image (the previous run failed only on a bad apk name).
@@ -312,6 +320,19 @@ jobs:
         id: organize
         working-directory: openwrt-6.12
         run: |
+          # Verify the actual image package list before uploading any artifacts.
+          set -euo pipefail
+          shopt -s nullglob
+          manifests=(bin/targets/mediatek/filogic/*-tplink_tl-7dr7299-v1.manifest)
+          [[ ${#manifests[@]} == 1 ]] || { echo 'Expected one TL-7DR7299 v1 manifest'; exit 1; }
+          manifest=${manifests[0]}
+          while IFS= read -r item; do
+            grep -Fq -e "$item - " "$manifest" && awk -v key="$item" '$1 == key { found=1 } END { exit !found }' "$manifest" || { echo "Package missing: $item"; exit 1; }
+          done < <(sed -n 's/^CONFIG_PACKAGE_\([^=]*\)=y$/\1/p' ../firmware-7dr7299/configs/7dr7299-fourwan.config | grep -v '^dnsmasq_full_')
+          if grep -Eq '^(iptables-zz-legacy|ip6tables-zz-legacy|swconfig|opkg) - ' "$manifest"; then
+            echo 'Unexpected backend in firmware'
+            exit 1
+          fi
           mkdir -p "$GITHUB_WORKSPACE/release_files"
           find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             \( -name '*7dr7299*.itb' -o -name '*7dr7299*.manifest' \
@@ -325,15 +346,20 @@ jobs:
           find bin/packages -type f \( -name 'appfilter-*.apk' -o -name 'luci-app-oaf-*.apk' \) \
             -exec cp -v {} "$GITHUB_WORKSPACE/release_files/" \;
           ls -lh "$GITHUB_WORKSPACE/release_files/"
-          echo "tag=${{ inputs.release_tag || 'v9.6-19216861' }}" >> "$GITHUB_OUTPUT"
-          echo "=== apk/keyring packages in manifest ==="
-          grep -E '^(apk(-openssl|-mbedtls)?|openwrt-keyring|opkg[^ ]*) - ' \
-            bin/targets/mediatek/filogic/*-tplink_tl-7dr7299-v1-squashfs-sysupgrade.manifest || true
+          for item in bin/targets/mediatek/filogic/{version,feeds}.buildinfo; do
+            if [ -s "$item" ]; then cp -v "$item" "$GITHUB_WORKSPACE/release_files/"; fi
+          done
+          cp .config "$GITHUB_WORKSPACE/release_files/build.config"
+          printf 'recipe=%s\nbase=%s\n' "$GITHUB_SHA" "$BASE_REV" > "$GITHUB_WORKSPACE/release_files/build-revisions.txt"
+          cd "$GITHUB_WORKSPACE/release_files"
+          for img in *.itb; do grep -Fq "$img" sha256sums; done
+          sha256sum --check --ignore-missing sha256sums
+          sha256sum -- *.itb *.manifest *.buildinfo build.config build-revisions.txt *.apk sha256sums > SHA256SUMS.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 7dr7299-v9.6-firmware
+          name: 7dr7299-v9.6-fourwan
           path: release_files/
           retention-days: 30
           if-no-files-found: error
@@ -343,9 +369,9 @@ jobs:
         run: |
           bash ../firmware-7dr7299/scripts/verify-firmware.sh 6.12
           uci_defaults=files/etc/uci-defaults/99-7dr7299-settings
-          grep -q "ipaddr='${{ inputs.lan_ip || '192.168.6.1' }}/24'" "$uci_defaults"
+          grep -Fq "ipaddr='$LAN_IP/24'" "$uci_defaults"
           grep -q 'CONFIG_PACKAGE_kmod-dummy=y' .config
-          echo "Verification passed: LAN=${{ inputs.lan_ip || '192.168.6.1' }}, kmod-dummy selected"
+          echo "Verification passed: LAN=$LAN_IP, kmod-dummy selected"
 
       - name: Verify V9.2 FIT, BTF, ftrace, kmod-oaf, SQM + honk kmods
         working-directory: openwrt-6.12
@@ -375,26 +401,3 @@ jobs:
           python3 ../firmware-7dr7299/scripts/verify-v8-lzma.py \
             "$image" "$manifest" bin/targets/mediatek/filogic/config.buildinfo \
             "$GITHUB_WORKSPACE/release_files"
-
-      - name: Publish V9.6 release
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v9.6-${{ github.run_number }}
-          name: "TL-7DR7299 V9.6 (kernel 6.12.118 + 4ee9f964 HNAT hook RCU + 983e81b9 PSE link v2)"
-          body: |
-            - 内核：Linux 6.12 + MT7992 闭源驱动，FIT kernel compression LZMA，BTF + ftrace 开启
-            - 国家码显示修复（V9.4 新增）：libiwinfo nl80211 按 wiphy 查询 regdom（110 补丁）+ wifi-scripts iwinfo.uc 同逻辑覆盖——2.4G/5G 各自显示自己的国家码，不再显示内核 global 冲突交集 "98"。实验证实：per-phy regdom 在任何配置下均正确，global "98" 进入后粘死且 iw reg set 无法恢复（仅重启恢复），per-wiphy 读取彻底绕开该显示层缺陷
-            - 硬件流量分载守卫·内核层（V9.4 新增，999-ppe-46）：mtk_ppe flowoffload 检测 mediatek,mtk-hnat 节点，HNAT 激活时拒绝 nft flowtable 硬件分载请求——修复 LuCI 选「硬件流量分载」触发 mtk_flow_offload_replace Oops→3 秒重启→apply 回滚的问题
-            - 硬件流量分载守卫·fw4 层（V9.4 新增，015）：fw4.uc 的 resolve_hw_offload_devices() 检测 /sys/kernel/debug/hnat，HNAT 激活时忽略 flow_offloading_hw 并回退软件路径，不再生成 "flags offload" flowtable；保留原生 LuCI zones.js（不改 LuCI，避免 25.12 uci.js 无 commit()/L.reload() 导致改卸载选项不弹「等待配置应用」、刷新后回「无」）；硬件加速继续由默认开启的 MediaTek HNAT（94-7dr7299-hnat.sh 设置 turboacc.config.fastpath='mediatek_hnat'）提供，冷启动不再冻死
-            - 保留 V9.3/V9.4 全部内容：mt_wifi7 补丁 deck 60 个（059 no-op 驱动 hint 保留）、94-7dr7299-hnat.sh 开机默认 HNAT、OAF/SQM/honk kmod 内置
-            - 已知限制：2.4G/5G 同时改国家码时 5G 改动可能丢失（驱动并发 race，实验复现 2 次），单独重改一次 5G 即可生效
-            - 默认后台：`http://${{ inputs.lan_ip || '192.168.6.1' }}`（root，空密码）
-            - V9.5 新增 060：PMF_RobustFrameClassify 类别字节 &0x7f 掩码 + APMsgTypeSubst 截断帧边界检查，修 SAEnguine 披露问题 8（PMF 类别字节 MSB 绕过），mt_wifi7 deck 59→60
-            - V9.5 新增 zram：1GB 设备 512MB zram swap（zstd 主用，lz4/lzo 后端兜底）+ swappiness=100 / vfs_cache_pressure=150；纯 RAM 压缩，不写 eMMC；min_free_kbytes 保留 DMA 安全水位
-            - V9.5 新增 dropbear CVE-2026-146431 修复：backport 上游 3 补丁（m_mp_burn / ltc_ecc_mulmod_timing 恒定时间 / ECDSA 签名随机化），修复 ECDSA 签名时序侧信道（固定 dropbear 2025.89，带版本守卫防重复应用）
-            - V9.5 新增 MediaTek HNAT 两项官方修复：73c90fec（WiFi TID 跟随已绑定流的 DSCP 变化，重学习 WiFi entry，覆盖 PPPoE/NAT66/DS-Lite/MAP-E/6RD/464XLAT）+ 80305a5a（per-PPE foe_bind_bitmap 替代全 FOE 表线性扫描，FT 漫游控制面耗时 11-15ms 大幅缩短，MT7988A + 6.12 实测）
-            - V9.6 新增内核升级：6.12.116 -> 6.12.118（hash 08308460...），同步 OpenWrt 117/118 bump 刷新的 generic/mediatek 补丁并移除上游已包含的 743-06/743-07/197，避免补丁冲突
-            - V9.6 新增 4ee9f964：MediaTek HNAT hook 注册/注销 RCU 保护（WRITE_ONCE/READ_ONCE hook_toggle + synchronize_net()），防止 HNAT 启停时未过 pre-routing hook 的包被错误绑定到 PPE 端口，HNAT 常开下关键稳定性修复
-            - V9.6 新增 983e81b9：MediaTek [HIGH] 999-eth-48 v2，调换 mtk_pse_gdm_enable() 与 mtk_poll_mac123_idle() 调用顺序，防止 PSE_OQ 在 MAC link-down 时继续入队导致 XGMAC 无法排空剩余包（MT7988）
-            - 校验：verify-firmware.sh 6.12 + verify-v8-lzma.py + defconfig/manifest 双重断言 + 60 补丁计数 + V9.5/V9.6 全量构建树断言（999 + 015 + 110 + iwinfo.uc + 059 + 060 + zram + HNAT 三项 + dropbear CVE + 6.12.118）均通过
-          files: release_files/*
