@@ -1,0 +1,100 @@
+name: Bandix Plus for TL-7DR7299 (SDK APK and verification key)
+
+on:
+  push:
+    branches: ['codex/7299-fourwan']
+    paths: ['.github/workflows/bandix-7299-sdk.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CORE_SHA256: 33fe5e713450cb4b5b493478c725a381e36fa2d7e7ae74f2262605932b631284
+      SDK_IMAGE: ghcr.io/openwrt/sdk:aarch64_cortex-a53
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: key-zhzr/openwrt-bandix-plus
+          ref: eea746c3f30b5372a2c40428429c8850a7616054
+          path: feed
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: key-zhzr/luci-app-bandix-plus
+          ref: df68469abe6d1eac4b966f201d1ee3e2a015b58e
+          path: feed/luci-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: openwrt/gh-action-sdk
+          ref: f5813d30eeef3534b58ac7e79c5d8842b6035434
+          path: sdk-action
+          persist-credentials: false
+      - name: Check the pinned release, LuCI and service lifecycle
+        run: |
+          set -euo pipefail
+          mkdir -p feed/artifacts sdk-output upload
+          core=bandix-plus-0.1.7-aarch64-unknown-linux-musl.tar.gz
+          curl -fLsS --proto '=https' --proto-redir '=https' --retry 3 \
+            "https://github.com/key-zhzr/bandix-plus/releases/download/v0.1.7/$core" -o "feed/artifacts/$core"
+          printf '%s  %s\n' "$CORE_SHA256" "feed/artifacts/$core" | sha256sum -c -
+          sed -i 's|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=file:///feed/artifacts|' feed/openwrt-bandix-plus/Makefile
+          sed -i '/^PKG_VERSION:=/i CONFIG_LUCI_LANG_zh_Hans:=y' feed/luci-source/luci-app-bandix-plus/Makefile
+          node --test feed/luci-source/tests/*.test.mjs
+          sh feed/tests/init-lifecycle.sh
+          {
+            echo "recipe=$GITHUB_SHA"
+            echo "package=$(git -C feed rev-parse HEAD)"
+            echo "luci=$(git -C feed/luci-source rev-parse HEAD)"
+            echo "sdk-action=$(git -C sdk-action rev-parse HEAD)"
+            echo "core_sha256=$CORE_SHA256"
+          } > upload/sources.txt
+      - name: Build in an ephemeral SDK and verify only against this build's public key
+        run: |
+          set -euo pipefail
+          docker pull "$SDK_IMAGE"
+          docker image inspect --format '{{index .RepoDigests 0}}' "$SDK_IMAGE" >> upload/sources.txt
+          sudo chown -R 1000:1000 feed sdk-output
+          docker run --rm --entrypoint /bin/bash \
+            -v "$PWD/feed:/feed" -v "$PWD/sdk-output:/artifacts" \
+            -v "$PWD/sdk-action/entrypoint.sh:/sdk-build.sh:ro" \
+            -e PACKAGES="openwrt-bandix-plus luci-app-bandix-plus" \
+            -e NO_SHFMT_CHECK=1 -e V=s "$SDK_IMAGE" -ec '
+              set -eo pipefail
+              # Use the normal SDK signing process. No private keys leave the container.
+              bash /sdk-build.sh
+              mkdir -p /artifacts/verified/keys
+              if [ -s public-key.pem ]; then
+                cp public-key.pem /artifacts/verified/keys/bandix-7299.pem
+              else
+                openssl pkey -in private-key.pem -pubout -out /artifacts/verified/keys/bandix-7299.pem
+              fi
+              grep -q "BEGIN PUBLIC KEY" /artifacts/verified/keys/bandix-7299.pem
+              find /artifacts/bin -type f -name "*bandix*.apk" -exec cp {} /artifacts/verified/ \;
+              apk="$PWD/staging_dir/host/bin/apk"
+              [ -x "$apk" ] || apk="$PWD/staging_dir/host/bin/apk.static"
+              "$apk" --no-network --keys-dir /artifacts/verified/keys verify /artifacts/verified/*.apk \
+                | tee /artifacts/verified/verification.txt
+            '
+          sudo chown -R --reference="$PWD" sdk-output/verified
+          cp sdk-output/verified/*.apk sdk-output/verified/keys/bandix-7299.pem \
+            sdk-output/verified/verification.txt upload/
+          cd upload
+          openssl pkey -pubin -in bandix-7299.pem -noout
+          ! grep -q 'PRIVATE KEY' bandix-7299.pem
+          test "$(find . -name '*.apk' | wc -l)" -eq 3
+          test -s "$(find . -name 'bandix-plus-0.1.7-r2*.apk')"
+          test -s "$(find . -name 'luci-app-bandix-plus-0.1.5-r1*.apk')"
+          test -s "$(find . -name 'luci-i18n-bandix-plus-zh-cn-*.apk')"
+          sha256sum *.apk bandix-7299.pem sources.txt verification.txt | tee SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bandix-7299-verified
+          retention-days: 30
+          if-no-files-found: error
+          path: upload/
