@@ -43,6 +43,10 @@ jobs:
           curl -fLsS --proto '=https' --proto-redir '=https' --retry 3 \
             "https://github.com/key-zhzr/bandix-plus/releases/download/v0.1.7/$core" -o "feed/artifacts/$core"
           printf '%s  %s\n' "$CORE_SHA256" "feed/artifacts/$core" | sha256sum -c -
+          # The release already provides this one musl target. The SDK no longer
+          # ships lang/rust/rust-values.mk, formerly used only for the filename.
+          sed -i '/^include .*lang\/rust\/rust-values.mk/c\RUSTC_TARGET_ARCH:=aarch64-unknown-linux-musl' feed/openwrt-bandix-plus/Makefile
+          grep -qx 'RUSTC_TARGET_ARCH:=aarch64-unknown-linux-musl' feed/openwrt-bandix-plus/Makefile
           sed -i 's|^PKG_SOURCE_URL:=.*|PKG_SOURCE_URL:=file:///feed/artifacts|' feed/openwrt-bandix-plus/Makefile
           sed -i '/^PKG_VERSION:=/i CONFIG_LUCI_LANG_zh_Hans:=y' feed/luci-source/luci-app-bandix-plus/Makefile
           node --test feed/luci-source/tests/*.test.mjs
