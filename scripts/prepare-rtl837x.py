@@ -46,6 +46,11 @@ def stage(target, dts):
                     (src/p.name).write_bytes(tar.extractfile(member).read())
         subprocess.run(['patch', '-p1', '--batch', '--fuzz=0', '-i', str(OVERLAY/'compat.patch')],
                        cwd=build, check=True)
+        leds = (src/'rtl837x_led.c').read_text()
+        if ('fwnode_for_each_child_node_scoped' in leds or
+                any(f'fwnode_for_each_child_node({child}s, {child})' not in leds or
+                    f'fwnode_handle_put({child});' not in leds for child in ('port', 'led'))):
+            raise ValueError('Check the 6.12 LED iteration and error-path node references')
         shutil.copyfile(OVERLAY/'Makefile', build/'Makefile')
         shutil.copyfile(OVERLAY/'rtl837x_7299_phy.c', src/'rtl837x_7299_phy.c')
         # Rev 2 in this model uses only v008. Preserve the old data tables

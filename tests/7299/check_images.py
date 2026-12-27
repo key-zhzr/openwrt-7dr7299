@@ -27,7 +27,7 @@ libubus-lua bash curl ca-bundle jq unzip luci-compat iperf3 ethtool
 """.split())
 FORBIDDEN = set("""
 kmod-mt7996e kmod-switch-rtl837x swconfig opkg iptables-zz-legacy
-ip6tables-zz-legacy ip-tiny dnsmasq
+ip6tables-zz-legacy ip-tiny dnsmasq kmod-oaf appfilter luci-app-oaf luci-app-appfilter
 """.split())
 LAYOUT = {"bl2": (0, 0x100000), "u-boot-env": (0x100000, 0x80000),
           "factory": (0x180000, 0x400000), "fip": (0x580000, 0x100000),
@@ -178,6 +178,8 @@ def check_packages(manifest):
     missing = sorted(REQUIRED - items.keys())
     require(not missing, "missing: " + ", ".join(missing))
     require(not FORBIDDEN.intersection(items), "conflicting: " + str(FORBIDDEN.intersection(items)))
+    require(not any(k.startswith(("luci-i18n-oaf-", "luci-i18n-appfilter-")) for k in items),
+            "unexpected OpenAppFilter translation")
     require(items.keys() & {"apk", "apk-openssl", "apk-mbedtls"}, "missing apk")
     require(items["mtwifi-cfg-ucode"] == "4-r1", "wrong mtwifi-cfg-ucode")
     require(items["kernel"].startswith(KERNEL + "~"), "kernel version mismatch")
@@ -194,6 +196,9 @@ def check_rootfs(image, offset, pkgs):
 
     listing = read("-ls").decode(errors="replace")
     paths = set(re.findall(r"^squashfs-root/(.*)$", listing, re.M))
+    for entry in paths:
+        require(not re.search(r"(?:^|/)(?:[0-9]+-?)?(?:oaf|appfilter|openappfilter)(?:$|[./_-])",
+                              entry, re.I), "unexpected OpenAppFilter file: " + entry)
     db = read("-cat", "lib/apk/db/installed").decode()
     installed = dict(re.findall(r"^P:(.+)\nV:(.+)$", db, re.M))
     require(installed == pkgs and len(installed) == len(re.findall("^P:", db, re.M)),
@@ -217,11 +222,15 @@ def check_rootfs(image, offset, pkgs):
 
 def inspect_build(folder, commit, rootfs=False):
     files = verify_sums(folder)
+    require(not any(re.search(r"(oaf|appfilter).*\.apk$", name, re.I) for name in files),
+            "unexpected OpenAppFilter attachment")
     require({"build.config", "build-revisions.txt", "sha256sums"} <= files, "missing build info")
     pins = dict(line.split("=", 1) for line in (folder / "build-revisions.txt").read_text().splitlines())
     require(pins["base"] == BASE and re.fullmatch("[0-9a-f]{40}", pins["recipe"]), "source pins")
     require(not commit or pins["recipe"] == commit, "unexpected recipe commit")
     cfg = set((folder / "build.config").read_text().splitlines())
+    require(not any(re.match(r"CONFIG_PACKAGE_[^=]*(?:oaf|appfilter)[^=]*=[ym]$", s) for s in cfg),
+            "unexpected OpenAppFilter package selection")
     for item in ["USE_APK", "IPV6", "PACKAGE_dnsmasq_full_ipset", "PACKAGE_dnsmasq_full_nftset"]:
         require("CONFIG_" + item + "=y" in cfg, "unselected " + item)
     suffix = "-squashfs-sysupgrade.itb"

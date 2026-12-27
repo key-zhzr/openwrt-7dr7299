@@ -9,6 +9,8 @@ on:
       - 'overlay/rtl837x-6.12/**'
       - 'scripts/prepare-rtl837x.py'
       - 'scripts/prepare-6.12.sh'
+      - 'scripts/verify-v8-lzma.py'
+      - 'tests/7299/check_images.py'
   workflow_dispatch:
     inputs:
       lan_ip:
@@ -74,6 +76,7 @@ jobs:
         env:
           GIT_TERMINAL_PROMPT: '0'
           CONFIG_OVERLAY: configs/7dr7299-v9.2.config
+          WITH_OAF: '0'
           CFG_UCODE_DAT_FALLBACK: '1'
         run: |
           python3 -c 'import ipaddress,os; ipaddress.IPv4Address(os.environ["LAN_IP"])'
@@ -253,10 +256,17 @@ jobs:
               CONFIG_*=y) grep -Fxq "$selection" .config || { echo "Required setting dropped: $selection"; exit 1; } ;;
             esac
           done < ../firmware-7dr7299/configs/7dr7299-fourwan.config
+          # Check the resolved tree, including dependencies pulled from feeds.
+          test ! -d package/OpenAppFilter
+          if grep -Ei '^CONFIG_PACKAGE_[^=]*(oaf|appfilter)[^=]*=[ym]$' .config; then
+            echo '::error::OpenAppFilter was selected by defconfig'
+            exit 1
+          fi
+          echo 'Four-WAN defconfig OK, OpenAppFilter excluded'
           # Lesson: make defconfig silently drops some explicit =y selections.
           # Assert EVERY built-in kmod this variant relies on BEFORE the long
           # compile, so a dropped config fails in seconds instead of at install.
-          for p in kmod-oaf kmod-sched-cake kmod-ipt-ipopt \
+          for p in kmod-sched-cake kmod-ipt-ipopt \
                    kmod-nfnetlink-queue kmod-nft-queue kmod-sched-bpf \
                    kmod-zram zram-swap; do
             grep -qx "CONFIG_PACKAGE_$p=y" .config \
@@ -340,18 +350,17 @@ jobs:
             echo 'Unexpected backend in firmware'
             exit 1
           fi
-          grep -Eq '^kmod-dsa-rtl837x - .*2026\.12\.27~d9cb66e9-r1$' "$manifest"
+          grep -Eq '^kmod-dsa-rtl837x - .*2026\.12\.27~d9cb66e9-r2$' "$manifest"
+          if grep -Ei '^[^ ]*(oaf|appfilter)[^ ]* - ' "$manifest"; then
+            echo '::error::OpenAppFilter found in firmware manifest'
+            exit 1
+          fi
+          unexpected=$(find bin -type f \( -iname '*oaf*.apk' -o -iname '*appfilter*.apk' \) -print -quit)
+          test -z "$unexpected" || { echo "::error::Unexpected APK $unexpected"; exit 1; }
           mkdir -p "$GITHUB_WORKSPACE/release_files"
           find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             \( -name '*7dr7299*.itb' -o -name '*7dr7299*.manifest' \
                -o -name 'sha256sums' -o -name 'config.buildinfo' \) \
-            -exec cp -v {} "$GITHUB_WORKSPACE/release_files/" \;
-          # V8: appfilter + luci-app-oaf are =m packages: OpenWrt builds them as
-          # standalone .apk files but does NOT install them into the image. Ship
-          # them as OAF-plugin attachments for on-demand installation.
-          echo "=== OAF plugin APKs (=m build artifacts) ==="
-          find bin/packages -type f \( -name 'appfilter-*.apk' -o -name 'luci-app-oaf-*.apk' \) -print
-          find bin/packages -type f \( -name 'appfilter-*.apk' -o -name 'luci-app-oaf-*.apk' \) \
             -exec cp -v {} "$GITHUB_WORKSPACE/release_files/" \;
           ls -lh "$GITHUB_WORKSPACE/release_files/"
           for item in bin/targets/mediatek/filogic/{version,feeds}.buildinfo; do
@@ -363,7 +372,7 @@ jobs:
           cd "$GITHUB_WORKSPACE/release_files"
           for img in *.itb; do grep -Fq "$img" sha256sums; done
           sha256sum --check --ignore-missing sha256sums
-          sha256sum -- *.itb *.manifest *.buildinfo build.config build-revisions.txt *.apk sha256sums > SHA256SUMS.txt
+          sha256sum -- *.itb *.manifest *.buildinfo build.config build-revisions.txt sha256sums > SHA256SUMS.txt
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
@@ -382,13 +391,13 @@ jobs:
           grep -q 'CONFIG_PACKAGE_kmod-dummy=y' .config
           echo "Verification passed: LAN=$LAN_IP, kmod-dummy selected"
 
-      - name: Verify V9.2 FIT, BTF, ftrace, kmod-oaf, SQM + honk kmods
+      - name: Verify R2 FIT, BTF, ftrace, SQM, honk kmods and OAF exclusion
         working-directory: openwrt-6.12
         run: |
           image=$(echo bin/targets/mediatek/filogic/*-tplink_tl-7dr7299-v1-squashfs-sysupgrade.itb)
           manifest="${image%-squashfs-sysupgrade.itb}.manifest"
-          # Every vermagic-bound kmod this image must ship (SQM + honk + OAF).
-          for p in kmod-oaf kmod-sched-cake kmod-ipt-ipopt \
+          # Every vermagic-bound kmod this image must ship (SQM + honk).
+          for p in kmod-sched-cake kmod-ipt-ipopt \
                    kmod-nfnetlink-queue kmod-nft-queue kmod-sched-bpf \
                    kmod-zram zram-swap; do
             grep -q "^$p - " "$manifest" || { echo "FAIL: $p missing from manifest"; exit 1; }
@@ -407,6 +416,8 @@ jobs:
             || { echo 'FAIL: CONFIG_KERNEL_FUNCTION_TRACER missing from config.buildinfo'; exit 1; }
           grep -qx 'CONFIG_KERNEL_DYNAMIC_FTRACE=y' bin/targets/mediatek/filogic/config.buildinfo \
             || { echo 'FAIL: CONFIG_KERNEL_DYNAMIC_FTRACE missing from config.buildinfo'; exit 1; }
-          python3 ../firmware-7dr7299/scripts/verify-v8-lzma.py \
+          python3 ../firmware-7dr7299/scripts/verify-v8-lzma.py --without-oaf \
             "$image" "$manifest" bin/targets/mediatek/filogic/config.buildinfo \
             "$GITHUB_WORKSPACE/release_files"
+          python3 ../firmware-7dr7299/tests/7299/check_images.py "$GITHUB_WORKSPACE/release_files" \
+            --commit "$GITHUB_SHA" --rootfs

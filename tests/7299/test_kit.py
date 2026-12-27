@@ -36,6 +36,11 @@ class ImageChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "swconfig"):
             ci.check_packages(self.manifest())
 
+    def test_no_openappfilter(self):
+        for name in ("kmod-oaf", "appfilter", "luci-app-oaf", "luci-i18n-oaf-zh-cn"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                ci.check_packages(self.manifest() + "\n" + name + " - 1")
+
     def test_digests(self):
         with TemporaryDirectory() as path:
             p = Path(path)

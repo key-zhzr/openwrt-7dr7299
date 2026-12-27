@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Static verification for the 7DR7299 V8-Lzma firmware."""
+"""Verify 7DR7299 FIT/BTF and the expected package profile."""
 import argparse
 import glob
 import hashlib
 import lzma
 import os
+import re
 import struct
 import sys
 import zlib
@@ -26,6 +27,8 @@ REQUIRED_CONFIG = (
     "CONFIG_KERNEL_DEBUG_INFO_BTF=y",
     "# CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set",
     "CONFIG_KERNEL_DEBUG_INFO_BTF_MODULES=y",
+)
+OAF_CONFIG = (
     "CONFIG_PACKAGE_kmod-oaf=y",
     "CONFIG_PACKAGE_appfilter=m",
     "CONFIG_PACKAGE_luci-app-oaf=m",
@@ -91,6 +94,10 @@ def main():
         help="directory holding the on-demand OAF plugin .apk attachments",
     )
     ap.add_argument(
+        "--without-oaf", action="store_true",
+        help="reject OpenAppFilter packages and standalone attachments in the four-WAN build",
+    )
+    ap.add_argument(
         "--no-lzma",
         action="store_true",
         help="verify the no-LZMA variant: expect stock gzip FIT kernel instead",
@@ -144,27 +151,35 @@ def main():
         failures.append("no BTF (.BTF magic 0xeB9F, v1, hdr_len 24) found in kernel image")
 
     manifest_lines = open(args.manifest, encoding="utf-8", errors="replace").read().splitlines()
-    for package in REQUIRED_PACKAGES:
+    for package in (() if args.without_oaf else REQUIRED_PACKAGES):
         line = f"{package} - "
         present = any(l.startswith(line) for l in manifest_lines)
         print(f"manifest (built-in) {package}: {'OK' if present else 'MISSING'}")
         if not present:
             failures.append(f"manifest missing built-in package {package}")
-    for package in FORBIDDEN_PACKAGES:
+    for package in (REQUIRED_PACKAGES + FORBIDDEN_PACKAGES if args.without_oaf else FORBIDDEN_PACKAGES):
         line = f"{package} - "
         present = any(l.startswith(line) for l in manifest_lines)
-        print(f"manifest (must be optional) {package}: {'ABSENT' if not present else 'BUILT-IN (unexpected)'}")
+        print(f"manifest (excluded) {package}: {'ABSENT' if not present else 'BUILT-IN (unexpected)'}")
         if present:
-            failures.append(f"{package} should be an attachment, but is built into the image")
+            failures.append(f"unexpected package in firmware: {package}")
 
     buildinfo = open(args.buildinfo, encoding="utf-8", errors="replace").read().splitlines()
-    for setting in REQUIRED_CONFIG:
+    for setting in REQUIRED_CONFIG + (() if args.without_oaf else OAF_CONFIG):
         present = setting in buildinfo
         print(f"config {setting}: {'OK' if present else 'MISSING'}")
         if not present:
             failures.append(f"buildinfo missing {setting}")
 
-    if args.plugin_apks_dir:
+    if args.without_oaf:
+        for line in buildinfo:
+            if re.match(r"CONFIG_PACKAGE_[^=]*(?:oaf|appfilter)[^=]*=[ym]$", line):
+                failures.append("unexpected OAF selection: " + line)
+        if args.plugin_apks_dir:
+            for apk in glob.glob(os.path.join(args.plugin_apks_dir, "*.apk")):
+                if re.search("oaf|appfilter", os.path.basename(apk), re.I):
+                    failures.append("unexpected OAF attachment: " + apk)
+    elif args.plugin_apks_dir:
         print(f"\nOAF plugin APK attachments in {args.plugin_apks_dir}:")
         for package in REQUIRED_ATTACHMENTS:
             pattern = os.path.join(args.plugin_apks_dir, f"{package}-*.apk")
@@ -178,8 +193,8 @@ def main():
         for failure in failures:
             print(f"  - {failure}")
         return 1
-    variant = "gzip FIT + BTF + built-in kmod-oaf + OAF plugin APKs" if args.no_lzma \
-        else "LZMA FIT + BTF + built-in kmod-oaf + OAF plugin APKs"
+    variant = expected_compression + " FIT + BTF"
+    variant += " (OAF excluded)" if args.without_oaf else " + built-in kmod-oaf + OAF plugin APKs"
     print(f"\nFirmware verification passed: {variant}")
     return 0
 

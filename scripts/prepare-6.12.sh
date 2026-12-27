@@ -341,19 +341,15 @@ else
   echo "Keeping pinned mtwifi-cfg-ucode v4 (known-good WiFi scripts)"
 fi
 
-# V8: OpenAppFilter. Pin the upstream commit so rebuilds stay reproducible.
-# The source tree is needed for kmod-oaf, which is built into the image
-# (vermagic constraint). The userspace packages appfilter + luci-app-oaf are
-# selected as =m in .config: OpenWrt builds standalone .apk files for them but
-# does not install them into rootfs, and the workflow ships those .apk as
-# Release attachments. With no userspace plugin, oaf.ko stays unloaded at boot
-# and HNAT is not disabled until the user installs/enables OAF.
-oaf_rev=282ea051b10a4c0ffc67037d631793b655c50b9d
-if [[ ! -d package/OpenAppFilter/.git ]]; then
-  git clone --depth=1 https://github.com/destan19/OpenAppFilter.git package/OpenAppFilter
+# Older releases package OAF. The four-WAN build skips this extra checkout.
+if [[ ${WITH_OAF:-1} == 1 ]]; then
+  oaf_rev=282ea051b10a4c0ffc67037d631793b655c50b9d
+  if [[ ! -d package/OpenAppFilter/.git ]]; then
+    git clone --depth=1 https://github.com/destan19/OpenAppFilter.git package/OpenAppFilter
+  fi
+  git -C package/OpenAppFilter fetch --depth=1 origin "$oaf_rev"
+  git -C package/OpenAppFilter checkout --detach FETCH_HEAD
 fi
-git -C package/OpenAppFilter fetch --depth=1 origin "$oaf_rev"
-git -C package/OpenAppFilter checkout --detach FETCH_HEAD
 
 BOARD="$board" SOC="$soc" python3 - <<'PY'
 import os
@@ -536,13 +532,7 @@ grep -q 'zram_size_mb' files/etc/uci-defaults/95-7dr7299-zram.sh \
 # PHY-layer retrans; 160MHz kept for peak throughput, weak-link clients may
 # still see the retry storm — revisit only if user opts for ch36/EHT80 later).
 
-# V8: OAF's userspace plugin (appfilter + luci-app-oaf) is now shipped as an
-# optional APK attachment instead of being built in. oaf.ko is compiled into
-# the kernel but is only modprobed by appfilter.init, so with the plugin absent
-# the module stays unloaded and MTK HNAT remains fully enabled. We therefore do
-# NOT force fwx.advanced.disable_hnat=1 here. Once the user installs OAF and
-# wants application filtering, they can enable it from the LuCI OAF page (or
-# set fwx.advanced.disable_hnat=1) — that trade-off is theirs to make.
+# Discard the old first-boot OAF hook if a build directory is reused.
 rm -f files/etc/uci-defaults/97-7dr7299-oaf.sh
 echo "Default LAN IP configured as ${lan_ip}"
 

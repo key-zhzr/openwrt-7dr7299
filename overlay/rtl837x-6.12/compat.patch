@@ -118,3 +118,52 @@
 +rtl8372n_dsa-objs += rtl837x_7299_phy.o
  rtl8372n_dsa-objs += rtl837x_vlan.o
  rtl8372n_dsa-objs += rtl837x_gpio.o
+--- a/src/rtl837x_led.c
++++ b/src/rtl837x_led.c
+@@ -3,4 +3,6 @@
+  * Copyright (C) 2025 StarField Xu <air_jinkela@163.com>
+  */
++#include <linux/property.h>
++
+ #include "rtl837x.h"
+ #include "rtl837x_gpio.h"
+@@ -506,5 +508,5 @@
+ 	enum led_default_state state;
+ 	struct rtl837x_led *port_led;
+-	struct fwnode_handle *leds = NULL;
++	struct fwnode_handle *leds, *led;
+ 	int ret;
+ 
+@@ -516,5 +518,5 @@
+ 	}
+ 
+-	fwnode_for_each_child_node_scoped(leds, led) {
++	fwnode_for_each_child_node(leds, led) {
+ 		if (fwnode_property_read_u32(led, "reg", &led_id))
+ 			continue;
+@@ -588,4 +590,5 @@
+ 						);
+ 		if (!init_data.devicename) {
++			fwnode_handle_put(led);
+ 			fwnode_handle_put(leds);
+ 			return -ENOMEM;
+@@ -605,5 +608,5 @@
+ int rtl837x_set_led(struct realtek_priv *priv)
+ {
+-	struct fwnode_handle *ports;
++	struct fwnode_handle *ports, *port;
+ 	int port_num;
+ 	int ret;
+@@ -618,5 +621,5 @@
+ 	}
+ 
+-	fwnode_for_each_child_node_scoped(ports, port) {
++	fwnode_for_each_child_node(ports, port) {
+ 		if (fwnode_property_read_u32(port, "reg", &port_num))
+ 			continue;
+@@ -624,4 +627,5 @@
+ 		ret = rtl837x_parse_port_leds(priv, port, port_num);
+ 		if (ret) {
++			fwnode_handle_put(port);
+ 			fwnode_handle_put(ports);
+ 			return ret;
