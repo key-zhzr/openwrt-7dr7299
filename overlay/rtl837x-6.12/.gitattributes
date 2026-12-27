@@ -1,0 +1,2 @@
+# Unified-diff context starts with a mandatory space.
+*.patch whitespace=-space-before-tab,-blank-at-eol

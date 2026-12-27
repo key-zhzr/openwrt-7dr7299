@@ -4,7 +4,6 @@ set -euo pipefail
 project=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 base=dca94685cd73309b9902b1976aab4b2deccf86eb
 board_source=1d585dc90248b09ff61358e504edf2a302d3493a
-switch_source=d72da634462e60f63b7391e3bea867bfdae6f4a8
 upstream=https://raw.githubusercontent.com/coolsnowwolf/lede
 old_board_source=30fbc1d6deba23c0e850185021e9ee42214925eb
 old_upstream=https://raw.githubusercontent.com/padavanonly/immortalwrt-mt798x-6.6
@@ -33,10 +32,8 @@ board_dts="$soc/dts/mt7988a-tplink-tl-7dr7299-v1.dts"
 fetch_file "$upstream" "$board_source" "$board_dts"
 sed -i 's/label = "factory";/label = "Factory";/' "$board_dts"
 fetch_file "$upstream" "$board_source" "$soc/patches-6.12/738-net-phy-reset-before-reading-id-when-requested.patch"
-fetch_file "$upstream" "$switch_source" package/kernel/rtl837x-dsa/Makefile
-fetch_file "$upstream" "$switch_source" package/kernel/rtl837x-dsa/patches/001-guard-optional-mxl862xx-tag-protocol.patch
-sed 's/\r$//' "$project/patches/6.12/rtl837x-phylink-get-state.patch" \
-  > package/kernel/rtl837x-dsa/patches/002-phylink-get-state.patch
+# This board needs CPU-port FDB synchronization and internal PHY v008.
+python3 "$project/scripts/prepare-rtl837x.py" package/kernel/rtl837x-dsa "$board_dts"
 fetch_file "$old_upstream" "$old_board_source" package/kernel/rtl8261d/Makefile
 
 # V8-Lzma: switch the shared TP-Link 7DR image recipe from gzip to LZMA.
@@ -490,28 +487,19 @@ exit 0
 EOF
 chmod 0755 files/etc/uci-defaults/98-7dr7299-ipfull.sh
 
-# V9.3: hardware NAT (HNAT + WiFi WHNAT) enabled by default, matching the 237
-# firmware's first-boot behaviour. The base ships turboacc's init script whose
-# start_service() turns HNAT OFF unless turboacc.config.fastpath is set to
-# mediatek_hnat (S90turboacc writes 0 to /sys/kernel/debug/hnat/hook_toggle
-# when fastpath is unset). padavanonly's tree enables it via a uci-defaults
-# auto-detect script (root/etc/uci-defaults/turboacc); chasey's base dropped
-# that script, so on stock V9.2 HNAT is switched off on every boot and the
-# LuCI firewall "hardware flow offloading" toggle is a no-op for Wi-Fi flows:
-# the nft flowtable hw-offload path binds flow blocks on netdevs, which the
-# closed mt_wifi7 driver does not support — only HNAT+WHNAT (mtkhnat.ko +
-# kmod-mtk_wed + WARP) can accelerate WLAN<->WAN flows on this platform.
-# NOTE: hardware offload bypasses netfilter, so users who install the OAF
-# plugin and enable application filtering must turn HNAT off (either select
-# "软件流量卸载"/无 on the LuCI turboacc page or set
-# turboacc.config.fastpath='none') — same trade-off as before, user's choice.
+# Start with ordinary forwarding on the single DHCP WAN. Keep the HNAT
+# implementation available in LuCI for explicit testing after deployment.
 cat > files/etc/uci-defaults/94-7dr7299-hnat.sh <<'EOF'
 #!/bin/sh
-if [ -e "/lib/modules/$(uname -r)/mtkhnat.ko" ]; then
-  uci -q set turboacc.config.fastpath='mediatek_hnat'
-  uci -q set turboacc.config.fastpath_mh_bind_rate='30'
-  uci -q set turboacc.config.fastpath_mh_update_nfct='0'
+if [ -f /etc/config/turboacc ]; then
+  uci -q set turboacc.config.fastpath='none'
   uci -q commit turboacc
+fi
+# The sample balanced policy marks LAN traffic unreachable when its
+# public tracking targets do not answer on this network.
+if [ -x /etc/init.d/mwan3 ] && ! uci -q get network.wanb >/dev/null &&
+   [ "$(uci -q get mwan3.default_rule_v4.use_policy)" = balanced ]; then
+  /etc/init.d/mwan3 disable
 fi
 exit 0
 EOF

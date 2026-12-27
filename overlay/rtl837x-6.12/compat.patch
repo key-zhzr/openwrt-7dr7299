@@ -1,0 +1,120 @@
+--- a/src/rtl8372n.c
++++ b/src/rtl8372n.c
+@@ -526,6 +526,8 @@
+ {
+ 	switch (tag_proto) {
++#if IS_ENABLED(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q)
+ 	case DSA_TAG_PROTO_MXL862_8021Q:
+ 		return true;
++#endif
+ 	default:
+ 		return false;
+@@ -1249,4 +1251,5 @@
+ }
+ 
++#if IS_ENABLED(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q)
+ static int rtl8372n_set_tag_8021q(struct dsa_switch *ds)
+ {
+@@ -1313,4 +1316,6 @@
+ 	return 0;
+ }
++
++#endif
+ 
+ static int rtl8372n_tag_8021q_vlan_add(struct dsa_switch *ds, int port,
+@@ -1412,4 +1417,5 @@
+ 
+ 	switch (priv->tag_proto) {
++#if IS_ENABLED(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q)
+ 	case DSA_TAG_PROTO_MXL862_8021Q:
+ 		ret = rtl8372n_teardown_tag_8021q(ds);
+@@ -1417,4 +1423,5 @@
+ 			return ret;
+ 		break;
++#endif
+ 	case DSA_TAG_PROTO_RTL8_4:
+ 		ret = rtl8372n_teardown_tag_rtl(ds);
+@@ -1427,4 +1434,5 @@
+ 
+ 	switch (proto) {
++#if IS_ENABLED(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q)
+ 	case DSA_TAG_PROTO_MXL862_8021Q:
+ 		ret = rtl8372n_set_tag_8021q(ds);
+@@ -1432,4 +1440,5 @@
+ 			return ret;
+ 		break;
++#endif
+ 	case DSA_TAG_PROTO_RTL8_4:
+ 		ret = rtl8372n_set_tag_rtl(ds);
+@@ -2900,4 +2909,5 @@
+ 			port_priv->have_pcs = true;
+ 			port_priv->pcs.ops = &rtl8372n_sds_pcs_ops;
++			port_priv->pcs.neg_mode = true;
+ 			port_priv->pcs.poll = true;
+ 		}
+@@ -3136,4 +3146,8 @@
+ 		return ret;
+ 
++	ret = rtl837x_7299_init_phys(priv);
++	if (ret)
++		return ret;
++
+ 	ret = rtl8372n_of_setup_phy_and_serdes(priv);
+ 	if (ret)
+@@ -3239,7 +3253,9 @@
+ 	rtnl_lock();
+ 	switch (priv->tag_proto) {
++#if IS_ENABLED(CONFIG_NET_DSA_TAG_MXL_862XX_8021Q)
+ 	case DSA_TAG_PROTO_MXL862_8021Q:
+ 		ret = rtl8372n_set_tag_8021q(ds);
+ 		break;
++#endif
+ 	case DSA_TAG_PROTO_RTL8_4:
+ 		ret = rtl8372n_set_tag_rtl(ds);
+--- a/src/rtl837x_gpio.c
++++ b/src/rtl837x_gpio.c
+@@ -229,5 +229,5 @@
+ }
+ 
+-static int rtl837x_gpiochip_set(struct gpio_chip *gc, unsigned int offset, int value)
++static void rtl837x_gpiochip_set(struct gpio_chip *gc, unsigned int offset, int value)
+ {
+ 	struct rtl837x_gpio *gpio = gpiochip_get_data(gc);
+@@ -236,9 +236,6 @@
+ 
+ 	ret = rtl837x_gpio_value_set(priv, offset, value);
+-	if (ret) {
++	if (ret)
+ 		dev_err(priv->dev, "gpio(%d): failed to write gpio val %x", offset, ret);
+-		return -EIO;
+-	}
+-	return 0;
+ }
+ 
+--- a/src/rtl837x_serdes.c
++++ b/src/rtl837x_serdes.c
+@@ -354,5 +354,5 @@
+ 
+ /* TODO: save in chip private data struct on detect */
+-static int rtl837x_get_chip_ver(struct realtek_priv *priv, u16 *chip_ver)
++int rtl837x_get_chip_ver(struct realtek_priv *priv, u16 *chip_ver)
+ {
+ 	int ret, ret_disarm;
+--- a/src/rtl837x_serdes.h
++++ b/src/rtl837x_serdes.h
+@@ -8,4 +8,7 @@
+ 
+ #include "rtl837x.h"
++
++int rtl837x_get_chip_ver(struct realtek_priv *priv, u16 *chip_ver);
++int rtl837x_7299_init_phys(struct realtek_priv *priv);
+ 
+ int rtl837x_serdes_pnswap_rx(struct realtek_priv *priv, u8 sds_idx, bool enable);
+--- a/src/Makefile
++++ b/src/Makefile
+@@ -16,4 +16,5 @@
+ rtl8372n_dsa-objs += rtl837x_reg.o
+ rtl8372n_dsa-objs += rtl837x_l2.o
++rtl8372n_dsa-objs += rtl837x_7299_phy.o
+ rtl8372n_dsa-objs += rtl837x_vlan.o
+ rtl8372n_dsa-objs += rtl837x_gpio.o

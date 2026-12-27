@@ -1,4 +1,4 @@
-name: TL-7DR7299 V1 Four WAN (MTWIFI, DSA, APK, 6.12.118)
+name: TL-7DR7299 V1 Four WAN R2 (RTL8372N FDB, MTWIFI, DSA, APK, 6.12.118)
 
 on:
   push:
@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/build-7dr7299-v9-6.yml'
       - 'configs/7dr7299-fourwan.config'
+      - 'overlay/rtl837x-6.12/**'
+      - 'scripts/prepare-rtl837x.py'
+      - 'scripts/prepare-6.12.sh'
   workflow_dispatch:
     inputs:
       lan_ip:
@@ -131,11 +134,15 @@ jobs:
           # An /etc/init.d script without an /etc/rc.d/S* symlink never runs.
           test -L files/etc/rc.d/S0195-7dr7299-clock-floor \
             || { echo 'FAIL: clock floor not enabled at boot'; exit 1; }
-          # V9.3: HNAT default-on uci-defaults (LuCI hw-offload toggle must work).
-          test -s files/etc/uci-defaults/94-7dr7299-hnat.sh \
-            || { echo 'FAIL: 94-7dr7299-hnat.sh missing'; exit 1; }
-          grep -q "fastpath='mediatek_hnat'" files/etc/uci-defaults/94-7dr7299-hnat.sh \
-            || { echo 'FAIL: HNAT fastpath not configured'; exit 1; }
+          defaults=files/etc/uci-defaults/94-7dr7299-hnat.sh
+          test -x "$defaults"
+          grep -Fq "fastpath='none'" "$defaults"
+          grep -Fq '/etc/init.d/mwan3 disable' "$defaults"
+          switch=package/kernel/rtl837x-dsa
+          grep -Fq 'ds->assisted_learning_on_cpu_port = true' "$switch/src/rtl8372n.c"
+          grep -Fq 'BR_LEARNING | BR_FLOOD' "$switch/src/rtl8372n.c"
+          grep -Fq 'patch_phys_v008(' "$switch/src/rtl837x_v008.inc"
+          grep -Fq '57 GPIO_ACTIVE_LOW' target/linux/mediatek/dts/mt7988a-tplink-tl-7dr7299-v1.dts
           # V9.5: the mt_wifi7 driver patch deck must land complete: 26 base
           # (pinned tree) + 1 qos (027) + 028/029 + 31 batch (030-060) = 60 patches.
           n=$(ls package/mtk/drivers/mt_wifi7/patches/*.patch 2>/dev/null | wc -l)
@@ -333,6 +340,7 @@ jobs:
             echo 'Unexpected backend in firmware'
             exit 1
           fi
+          grep -Eq '^kmod-dsa-rtl837x - .*2026\.12\.27~d9cb66e9-r1$' "$manifest"
           mkdir -p "$GITHUB_WORKSPACE/release_files"
           find bin/targets/mediatek/filogic -maxdepth 1 -type f \
             \( -name '*7dr7299*.itb' -o -name '*7dr7299*.manifest' \
@@ -351,6 +359,7 @@ jobs:
           done
           cp .config "$GITHUB_WORKSPACE/release_files/build.config"
           printf 'recipe=%s\nbase=%s\n' "$GITHUB_SHA" "$BASE_REV" > "$GITHUB_WORKSPACE/release_files/build-revisions.txt"
+          printf 'rtl837x=d9cb66e9f76c62e2f21d47284f1d93ed2661cec8\nphy=e306c16520196631b45965e94777c2fabe796dcf\n' >> "$GITHUB_WORKSPACE/release_files/build-revisions.txt"
           cd "$GITHUB_WORKSPACE/release_files"
           for img in *.itb; do grep -Fq "$img" sha256sums; done
           sha256sum --check --ignore-missing sha256sums
@@ -359,7 +368,7 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
-          name: 7dr7299-v9.6-fourwan
+          name: 7dr7299-v9.6-fourwan-r2
           path: release_files/
           retention-days: 30
           if-no-files-found: error
